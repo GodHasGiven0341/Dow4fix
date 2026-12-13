@@ -1,0 +1,14 @@
+bin/
+obj/
+out/
+*.user
+*.suo
+.vs/
+.idea/
+*.swp
+# never commit game files, BepInEx, logs or compiled stubs
+interop/
+BepInEx/
+*.log
+stubs/bin/
+release/

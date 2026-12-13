@@ -1,0 +1,9 @@
+<Project>
+  <!--
+    Where Dawn of War IV is installed (the folder that contains BepInEx\ and DawnOfWar4.exe).
+    Override on the command line if yours is elsewhere:  dotnet build -c Release -p:GameDir="D:\Games\DawnOfWar4\DawnOfWar4"
+  -->
+  <PropertyGroup>
+    <GameDir Condition="'$(GameDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\DawnOfWar4\DawnOfWar4</GameDir>
+  </PropertyGroup>
+</Project>

@@ -1,0 +1,46 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Dow4Fix Responsive: tuned playback buffer + movement-latency measurement for Dawn of War IV (BepInEx 6 IL2CPP).
+
+    Normal build (needs Dawn of War IV with BepInEx 6 IL2CPP installed and started once, so BepInEx\interop exists):
+      dotnet build -c Release
+    Output: bin\Release\Dow4Fix.Responsive.dll  -> copy to <game>\BepInEx\plugins
+    Maintainer verification build without a BepInEx install (compile-only stubs, see stubs/README.md):
+      dotnet build -c Release -p:UseStubs=true -p:StubDir=<folder with compiled stubs> -p:GameInteropDir=<copy of BepInEx\interop>
+  -->
+  <PropertyGroup>
+    <AssemblyName>Dow4Fix.Responsive</AssemblyName>
+    <RootNamespace>Dow4Fix.Responsive</RootNamespace>
+    <Version>3.0.2</Version>
+    <LangVersion>10.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Deterministic>true</Deterministic>
+    <DebugType>embedded</DebugType>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <GameInteropDir Condition="'$(GameInteropDir)' == ''">$(GameDir)\BepInEx\interop</GameInteropDir>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(UseStubs)' != 'true'">
+    <TargetFramework>net6.0</TargetFramework>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(UseStubs)' == 'true'">
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <NoWarn>$(NoWarn);CS1701;CS1702;CS1705</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(UseStubs)' != 'true'">
+    <Reference Include="$(GameDir)\BepInEx\core\BepInEx.Core.dll" Private="false" />
+    <Reference Include="$(GameDir)\BepInEx\core\BepInEx.Unity.IL2CPP.dll" Private="false" />
+    <Reference Include="$(GameDir)\BepInEx\core\0Harmony.dll" Private="false" />
+    <Reference Include="$(GameDir)\BepInEx\core\Il2CppInterop.Runtime.dll" Private="false" />
+    <Reference Include="$(GameDir)\BepInEx\core\Il2CppInterop.Common.dll" Private="false" />
+    <Reference Include="$(GameInteropDir)\*.dll" Private="false" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(UseStubs)' == 'true'">
+    <Reference Include="$(StubDir)\*.dll" Private="false" />
+    <Reference Include="$(GameInteropDir)\*.dll" Private="false" />
+  </ItemGroup>
+</Project>

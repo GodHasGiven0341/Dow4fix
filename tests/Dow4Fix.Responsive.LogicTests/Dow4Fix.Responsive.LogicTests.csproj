@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Offline tests of the game-independent logic (no game or BepInEx needed):  dotnet run -c Release -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>10.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <UseAppHost>false</UseAppHost>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Dow4Fix.Responsive/Core/Clock.cs" />
+    <Compile Include="../../src/Dow4Fix.Responsive/Core/RollingWindow.cs" />
+    <Compile Include="../../src/Dow4Fix.Responsive/Buffer/JitterEstimator.cs" />
+    <Compile Include="../../src/Dow4Fix.Responsive/Buffer/BufferController.cs" />
+    <Compile Include="../../src/Dow4Fix.Responsive/Selection/SelectionPredictor.cs" />
+    <Compile Include="../../src/Dow4Fix.Responsive/Movement/MoveProbe.cs" />
+  </ItemGroup>
+</Project>
