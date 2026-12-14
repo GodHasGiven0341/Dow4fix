@@ -385,3 +385,30 @@ earlier session except once on Dec 8. A PC and router restart cleared it. The mo
 - Nothing it does modifies requests, ping reports or lobby UI data.
 - Ruled out: changing the ping report or forcing a region. That would degrade other players' connections and
   misreport to the backend.
+
+## 19. 3.1 DeepTrace (Dec 11)
+
+- **Correction:** the `netStarvations`, `simStalls`, `stallMs` and `catchupMs` counters are computed only in `OnUpdateRemote`
+  (the playback-monitor hook), which has been off since 2.1.1. Every "0 starvations" figure since then was not a measurement.
+  What *was* measured: `tickGaps` (missing tick numbers, from Store), the game's `IsSynchronizing` (Player.log), and no
+  stutter seen by the player.
+- **New measurement, from hooks already proven in-game:** at each `Store` the policy's `RemainingFramesCount`,
+  `ReferenceTime − PlaybackTime`, `PlaybackSpeed`, `_timeSinceLastStore`, `_minRemainingSinceDelayAdjustment` and
+  `_framesSinceDelayAdjustment`, plus `Frame.Commands` scanned for our MoveCommands (by RequestId) to timestamp when each
+  order comes back from the server.
+- **New read-only hooks:**
+  - `UnitMovementInputMode.RightMouseButton(bool)` (2 callers) and its binding lambda `_Activate_b__1_0` (a delegate target): press/release times.
+  - `BasicMoveIndicator.Show(BasicMoveIndicatorPayload)` (virtual override): when and where the marker is shown.
+  - `MoveCommand.Position`, `IsQueuedOrder` and `TargetEntityId` are read through a wrapper over the issued command.
+- **Not feasible:** real unit positions. They live in the ECS world; no message carries them, and `UnitMovementStateChangeMessage` has
+  only unit, model and state. Slow starts are therefore explained by queued flag, target entity and previous state instead.
+- **Shadow controller and monitor-free Adaptive:** the shadow controller runs in `ComputeControl`, which is driven from Adjust when the
+  monitor is absent. Adaptive is now allowed without the monitor when the trace is on: dry episodes call `OnNetworkStarvation`.
+- **Instant marker (opt-in):** calls `BasicMoveIndicator.Show` on the last real indicator with a new payload at
+  `(Position.X, lastMarkerY, Position.Y)`. It activates only after at least 3 real markers matched order positions within 2 units
+  (matched ≥ 4 × unmatched). Optional duplicate suppression skips the game's own Show within 2 s at the same spot.
+- **tools/replaylab.py:** validated on synthetic calm and spiky traces. The first version had no catch-up, so every strategy
+  converged after a spike; catch-up at 0.25 ms per ms was added. The game-like strategy is only an approximation of the hidden
+  native algorithm.
+- **Verification:** builds against the 1.0.7 interop with 0 warnings; 91 game references verified (List`1 Count/Item by hand);
+  64/64 logic tests. Not yet run in-game.

@@ -111,9 +111,24 @@ namespace Dow4Fix.Responsive.Diagnostics
             }
         }
 
+        // 3.2.5: cost of producing the summary line itself (main thread).
+        private static long _summaryLastTicks, _summaryMaxTicks;
+
         private static void Summary(int interval)
         {
+            long t0 = Clock.Now;
             lock (Sync) SummaryLocked(interval);
+            long d = Clock.Now - t0;
+            _summaryLastTicks = d;
+            if (d > _summaryMaxTicks) _summaryMaxTicks = d;
+            // "S" row in ticks_*.csv: when the summary ran and how long it took (delayMs column), on the same clock as F and A rows.
+            try
+            {
+                if (Settings.TraceTicks.Value && Trace.TraceWriter.TicksActive)
+                    Trace.TraceWriter.Tick("S," + Trace.TraceWriter.Ms(t0) + ",-1,," + Trace.TraceWriter.D(Clock.ToMs(d)) + ",,,,,,,0," +
+                                           (Trace.ResearchTrace.Enabled ? "," : ""));
+            }
+            catch (Exception) { }
         }
 
         private static void SummaryLocked(int interval)
@@ -182,10 +197,13 @@ namespace Dow4Fix.Responsive.Diagnostics
                .Append('/').Append(F(FrameMs.Percentile(99))).Append('/').Append(F(_frameMaxInterval))
                .Append(" managedGC[0/1/2]=").Append(GC.CollectionCount(0) - _gc0).Append('/').Append(GC.CollectionCount(1) - _gc1)
                .Append('/').Append(GC.CollectionCount(2) - _gc2).Append('}');
+            _sb.Append(" ").Append(Buffer.BufferPatches.Summary31()).Append(" ").Append(Trace.DeepTrace.Summary() + Input.MoveOnPress.Summary() + Trace.Pipeline.Summary() + Display.FrameQueue.Summary());
             _sb.Append(" watchdog{longStalls=").Append(LongStalls).Append(" mainThreadStalls=").Append(MainThreadStalls)
                .Append(" slotLeftEvents=").Append(SlotLeftEvents).Append('}');
             _sb.Append(" verify{").Append(VerificationKnown ? (VerificationValid ? "valid" : "INVALID") : "unknown")
                .Append(" lastInvalidTick=").Append(LastInvalidTick).Append(" invalidEvents=").Append(InvalidTransitions).Append('}');
+            _sb.Append(" cost{prevSummaryMs=").Append(F(Clock.ToMs(_summaryLastTicks))).Append(" maxSummaryMs=").Append(F(Clock.ToMs(_summaryMaxTicks)))
+               .Append(" managedHeapMB=").Append((GC.GetTotalMemory(false) / 1048576.0).ToString("0.0", Inv)).Append('}');
             Plugin.L.LogInfo(_sb.ToString());
         }
 

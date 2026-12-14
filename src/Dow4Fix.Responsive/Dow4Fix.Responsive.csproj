@@ -11,7 +11,7 @@
   <PropertyGroup>
     <AssemblyName>Dow4Fix.Responsive</AssemblyName>
     <RootNamespace>Dow4Fix.Responsive</RootNamespace>
-    <Version>3.0.2</Version>
+    <Version>3.2.5</Version>
     <LangVersion>10.0</LangVersion>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>

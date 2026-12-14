@@ -44,6 +44,13 @@ namespace Dow4Fix.Responsive
         public static ConfigEntry<string> LogVerbosity;
         public static ConfigEntry<int> SummaryIntervalSeconds;
         public static ConfigEntry<bool> CsvEnabled;
+        // 3.1
+        public static ConfigEntry<bool> MoveOnPressEnabled, MoveOnPressSkipQueued;
+        public static ConfigEntry<string> MoveOnPressCursorStates;
+        public static ConfigEntry<float> MoveOnPressMaxMovePixels;
+        public static ConfigEntry<bool> TracePipeline, ResearchEvents;
+        public static ConfigEntry<int> MaxQueuedFrames;
+        public static ConfigEntry<bool> TraceEnabled, TraceTicks, InstallInputProbe, InstallMarkerProbe, InstantMarker, InstantMarkerSuppressDuplicate, ShadowController;
 
         public static BufferMode BufferModeValue { get; private set; } = BufferMode.Adaptive;
         public static Verbosity VerbosityValue { get; private set; } = Verbosity.Summary;
@@ -109,7 +116,7 @@ namespace Dow4Fix.Responsive
                 "New in 2.x (1.0 did not hook these); off until tested. Without it, stale predictions still expire by timeout, as in 1.0.");
             InstallMoveProbe = c.Bind(H, "InstallMoveProbe", true,
                 "Read-only movement timing: your move order -> the simulation executes it -> your unit starts moving. " +
-                "Hooks Battle.RequestMove, MoveCommandExecutor.Execute (simulation thread, reads one value), the game's unit-movement audio handler " +
+                "Hooks the command handlers' Request (Local/RemoteCommandHandler), MoveCommandExecutor.Execute (simulation thread, reads one value), the game's unit-movement audio handler " +
                 "and SelectionManager.UpdateSelection (to read your player id and the game's own local selection). Changes nothing in the game.");
             HangDetectorEnabled = c.Bind(H, "HangDetector", true,
                 "Background thread that logs when battle frames stop for 3/10/30 s and whether the plugin's code was running at that moment. Never touches game objects.");
@@ -119,6 +126,60 @@ namespace Dow4Fix.Responsive
             SummaryIntervalSeconds = c.Bind(D, "SummaryIntervalSeconds", 60, "Seconds between summary lines. 10 to 600.");
             CsvEnabled = c.Bind(D, "CsvEnabled", false,
                 "Write one row per second to a telemetry folder next to the plugin DLL (BepInEx/plugins/telemetry/*.csv) for analysis.");
+
+            const string T = "Trace";
+            TraceEnabled = c.Bind(T, "Enabled", true,
+                "3.1 DeepTrace: write BepInEx\\Dow4Fix\\traces\\orders_*.csv (one row per move order: press, release, issue, server frame arrival, " +
+                "execution, movement state, marker) at the end of each match's orders. Read-only; a few hundred rows per match.");
+            TraceTicks = c.Bind(T, "Ticks", true,
+                "Also write ticks_*.csv: one row per server frame arrival and per buffer adjustment (about 1 MB per 20 minutes). " +
+                "Used to replay real matches against other buffer strategies offline (tools/replaylab.py).");
+            ResearchEvents = c.Bind(T, "ResearchEvents", true,
+                "3.2.3, read-only (research probe by Astra): extra order columns that attribute the send cycle, the game's outbox " +
+                "callback and its reported outbox time to each move separately, compare the selected units on press/release order pairs, " +
+                "and flag arrivals inside the recurring ~62.5 s late-update window. Needs Trace, Ticks, Pipeline and InstallMoveProbe. " +
+                "Changes nothing in the game.");
+            TracePipeline = c.Bind(T, "Pipeline", true,
+                "3.2.2, read-only: measure the rest of the click-to-screen chain: whether each order type is sent on a button/key press or " +
+                "release, how long orders wait on this PC before the game sends them, when the unit voice reply plays, the playback speed " +
+                "on every frame, and the display settings. Changes nothing in the game. Needs InstallMoveProbe.");
+            InstallInputProbe = c.Bind(H, "InstallInputProbe", true,
+                "3.1, read-only: timestamps right mouse button press/release in the game's unit-movement input mode, to measure whether " +
+                "orders are issued on press or on release and how long the button is held.");
+            InstallMarkerProbe = c.Bind(H, "InstallMarkerProbe", true,
+                "3.1, read-only: timestamps when the game shows its move marker (BasicMoveIndicator.Show) and where.");
+            const string M = "Marker";
+            InstantMarker = c.Bind(M, "InstantMarker", false,
+                "EXPERIMENTAL, cosmetic only. Show the game's own move marker the moment you click instead of when the server confirms the order. " +
+                "Nothing is sent and the simulation is untouched. Only activates after the plugin has verified, in the current session, that its " +
+                "marker positions match the game's (needs a few normal orders first). Needs InstallMarkerProbe.");
+            InstantMarkerSuppressDuplicate = c.Bind(M, "SuppressDuplicate", true,
+                "With InstantMarker on: skip the game's own marker when it would replay the same marker within 2 s at the same spot.");
+            ShadowController = c.Bind(B, "Shadow", true,
+                "3.1: run the jitter-adaptive controller in the background and log what it WOULD set, without applying it " +
+                "(applied only when Mode = Adaptive). Used to judge it safely against your real matches.");
+
+            const string Dp = "Display";
+            MaxQueuedFrames = c.Bind(Dp, "MaxQueuedFrames", 0,
+                "3.2.4, EXPERIMENTAL. 0 = leave the game's value (default). 1, 2 or 3 = how many frames the PC may prepare before you " +
+                "see them (Unity QualitySettings.maxQueuedFrames). 1 can remove up to one frame of display delay but may lower FPS on a " +
+                "weak PC. Display setting only; the simulation and network are untouched. The game's own value is logged at the start " +
+                "of each session. Needs InstallMoveProbe.");
+
+            const string I = "Input";
+            MoveOnPressEnabled = c.Bind(I, "MoveOnPress", false,
+                "3.2, EXPERIMENTAL. Send a move order when the right mouse button goes DOWN instead of when it comes back up " +
+                "(the game waits for the release; measured about 84 ms). The game's own right-click handling builds the order, " +
+                "only earlier. Used only on the plain Movement cursor. If you then drag an attack box, units walk toward the " +
+                "press point until you release, then the attack box replaces that. Needs InstallMoveProbe.");
+            MoveOnPressCursorStates = c.Bind(I, "CursorStates", "Movement",
+                "Move on press: cursor states (as the game names them) on which it may act, comma separated. Default: Movement only.");
+            MoveOnPressSkipQueued = c.Bind(I, "SkipQueuedOrders", true,
+                "Move on press: leave queued (Shift / waypoint) orders to the game, so they are sent on release as normal. " +
+                "Prevents extra waypoints when drawing attack boxes in queue mode.");
+            MoveOnPressMaxMovePixels = c.Bind(I, "MaxMovePixels", 8f,
+                "Move on press: if the mouse moves more than this many pixels between press and release, the release is handled " +
+                "by the game as normal (an order to the release point). 1 to 100.");
 
             Validate();
         }

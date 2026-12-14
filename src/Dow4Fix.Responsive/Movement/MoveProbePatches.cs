@@ -67,6 +67,9 @@ namespace Dow4Fix.Responsive.Movement
                 if (game != null) System.Threading.Volatile.Write(ref _localOperator, game.LocalPlayerId);
             }
             Probe.Tick(now);
+            Trace.DeepTrace.Flush(now);   // 3.1: write finished orders to the trace file once per second
+            Trace.Pipeline.Frame(now);    // 3.2.2: playback speed per frame, display settings
+            Display.FrameQueue.Frame(now); // 3.2.4: optional frames-queued-ahead setting (off by default)
         }
 
         // 3.0.1: Battle.RequestMove is not hookable in game 1.0.7. The first 3.0.0 run installed the hook without error
@@ -78,6 +81,8 @@ namespace Dow4Fix.Responsive.Movement
         // Unconditional entry counters (any command type, before every filter), so a log can tell "hook not called"
         // apart from "hook called but filtered". Read and reset by the summary.
         internal static int RequestHookCalls, RequestMoveCalls;
+        /// <summary>3.2: every own command request ever (never reset). Move on press uses it to know its call really sent something.</summary>
+        internal static long TotalRequests;
         internal static void TakeHookCounts(out int calls, out int moves)
         {
             calls = System.Threading.Interlocked.Exchange(ref RequestHookCalls, 0);
@@ -86,7 +91,7 @@ namespace Dow4Fix.Responsive.Movement
 
         [HarmonyPatch(typeof(LocalCommandHandler), "Request")]
         [HarmonyPrefix]
-        private static void LocalRequestPrefix(out long __state) { __state = Clock.Now; System.Threading.Interlocked.Increment(ref RequestHookCalls); }
+        private static void LocalRequestPrefix(out long __state) { __state = Clock.Now; System.Threading.Interlocked.Increment(ref RequestHookCalls); System.Threading.Interlocked.Increment(ref TotalRequests); }
 
         [HarmonyPatch(typeof(LocalCommandHandler), "Request")]
         [HarmonyPostfix]
@@ -94,7 +99,7 @@ namespace Dow4Fix.Responsive.Movement
 
         [HarmonyPatch(typeof(RemoteCommandHandler), "Request")]
         [HarmonyPrefix]
-        private static void RemoteRequestPrefix(out long __state) { __state = Clock.Now; System.Threading.Interlocked.Increment(ref RequestHookCalls); }
+        private static void RemoteRequestPrefix(out long __state) { __state = Clock.Now; System.Threading.Interlocked.Increment(ref RequestHookCalls); System.Threading.Interlocked.Increment(ref TotalRequests); }
 
         [HarmonyPatch(typeof(RemoteCommandHandler), "Request")]
         [HarmonyPostfix]
@@ -105,6 +110,7 @@ namespace Dow4Fix.Responsive.Movement
             // Wrapper: a game update that renames a member makes RequestPostfix_Body fail when it is compiled (JIT),
             // which happens inside this try. The feature is then switched off once instead of failing every call.
             if (Features.HasFailed(Feature.MoveProbe)) return;
+            Trace.Pipeline.OnRequest(cmd, t0);                // 3.2.2: every order type (own try/catch)
             try { RequestPostfix_Body(cmd, t0, handler); }
             catch (Exception e) { Features.Fail(Feature.MoveProbe, "RequestPostfix", e); }
         }
@@ -124,7 +130,9 @@ namespace Dow4Fix.Responsive.Movement
                     Plugin.L.LogInfo("[move-probe] move issued via " + handler + " handler: requestId=" + rid
                         + " operator=" + cmd.OperatorId + " sequence=" + cmd.SequenceId + " (local operator " + LocalOperator + ")");
                 }
-                Probe.OnIssued(t0, rid);
+                var info = Trace.DeepTrace.SafeInfo(cmd, t0);   // 3.1: press/release, position, queued flag (never throws)
+                Probe.OnIssued(t0, rid, info);
+                Trace.DeepTrace.AfterIssue(info);                 // 3.1: instant marker if enabled and verified (never throws)
                 // Freeze the selection this order applies to: the game's local selection at the moment of the click.
                 var mgr = _mgr;
                 var sel = mgr?._selection;
@@ -133,6 +141,11 @@ namespace Dow4Fix.Responsive.Movement
                 var a = new int[n];
                 for (int i = 0; i < n; i++) a[i] = ids[i];
                 Probe.CaptureSelection(a);
+                if (Trace.ResearchTrace.Enabled && !Trace.ResearchTrace.Fault)
+                {
+                    try { Trace.ResearchTrace.Journal.Issue(rid, cmd.OperatorId, t0, handler == "remote", info.TPress, a); }
+                    catch (Exception) { Trace.ResearchTrace.Fault = true; }
+                }
             }
             catch (Exception e) { Features.Fail(Feature.MoveProbe, "CommandHandler.Request", e); }
         }
@@ -169,7 +182,9 @@ namespace Dow4Fix.Responsive.Movement
                     _execLogged++;
                     Plugin.L.LogInfo("[move-probe] own move executed: requestId=" + rid + " operator=" + op + " sequence=" + command.SequenceId);
                 }
-                Probe.OnExecutedLocal(Clock.Now, rid);
+                long tx = Clock.Now;
+                Probe.OnExecutedLocal(tx, rid);
+                Trace.Pipeline.NoteMoveExec(tx);
             }
             catch (Exception e) { Features.Fail(Feature.MoveProbe, "MoveCommandExecutor.Execute", e); }
         }
@@ -200,6 +215,9 @@ namespace Dow4Fix.Responsive.Movement
 
         internal static void ResetMatch()
         {
+            Trace.DeepTrace.EndMatch();       // 3.1: keep this match's open orders in the trace, close the files
+            Input.MoveOnPress.ResetMatch();
+            Trace.Pipeline.ResetMatch();
             Probe.ResetMatch();
             _operatorChecked = false;
             _issueLogged = 0; _execLogged = 0;   // log ids again each match (offline vs online handler)

@@ -6,6 +6,9 @@ using Dow4Fix.Responsive.Diagnostics;
 using HarmonyLib;
 using Il2CppInterop.Runtime;
 using KingArt.CommandStream.Playback;
+using KingArt.CommandStream.Control;
+using Dow4Fix.Responsive.Trace;
+using Dow4Fix.Responsive.Movement;
 
 namespace Dow4Fix.Responsive.Buffer
 {
@@ -26,6 +29,14 @@ namespace Dow4Fix.Responsive.Buffer
         private static readonly object _lock = new object();
         private static readonly JitterEstimator Jitter = new JitterEstimator(512);
         private static BufferController _controller;
+        // 3.1: the same controller in shadow mode (computes, never writes) when Mode is not Adaptive.
+        private static BufferController _shadow;
+        internal static double ShadowFloorMs = double.NaN;
+        internal static int LastRemainingAtArrival = -1;
+        // 3.1 starvation measurement from the proven Store hook (works without the playback monitor):
+        internal static int EmptyAtArrival, DryEpisodes;
+        internal static double MinRemainSeen = double.PositiveInfinity;
+        private static bool _wasDry;
         private static ControllerOutput _out;
         private static IntPtr _policyPtr;
         private static NativeParams _native;
@@ -58,6 +69,7 @@ namespace Dow4Fix.Responsive.Buffer
         {
             _startTs = Clock.Now;
             _controller = Settings.BufferModeValue == BufferMode.Adaptive ? new BufferController(Settings.BuildController()) : null;
+            _shadow = _controller == null && Settings.ShadowController.Value ? new BufferController(Settings.BuildController()) : null;
             Telemetry.BufferModeName = Settings.BufferModeValue.ToString();
         }
 
@@ -71,11 +83,15 @@ namespace Dow4Fix.Responsive.Buffer
         /// </summary>
         internal static void OnMatchBoundary()
         {
+            LastPolicy = null;
             _capping = false;
             Jitter.Reset();
             _lastTick = int.MinValue;
             _inStall = false;
             Telemetry.CurrentlyStalled = false;
+            _wasDry = false;
+            LastRemainingAtArrival = -1;
+            if (_shadow != null) _shadow = new BufferController(Settings.BuildController());   // fresh warmup each match
         }
 
         // ------------------------------------------------------------------ Store
@@ -91,10 +107,13 @@ namespace Dow4Fix.Responsive.Buffer
             catch (Exception e) { Features.Fail(Feature.BufferObserve, "StorePrefix", e); Features.Fail(Feature.BufferControl, "StorePrefix", e); }
         }
 
+        /// <summary>3.2.2: the policy that received the latest frame (read by the per-frame pipeline sample; read-only).</summary>
+        internal static AdaptiveVariableDelayPlaybackPolicy LastPolicy;
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void StorePrefix_Body(AdaptiveVariableDelayPlaybackPolicy __instance, Frame frame)
         {
             if (!Features.On(Feature.BufferObserve)) return;
+            LastPolicy = __instance;
             HangDetector.Enter("AdaptiveVariableDelayPlaybackPolicy.Store");
             try
             {
@@ -102,10 +121,72 @@ namespace Dow4Fix.Responsive.Buffer
                 EnsurePolicy(__instance);
                 if (frame != null) Jitter.OnArrival(now, frame.Tick);
                 Interlocked.Increment(ref Telemetry.Arrivals);
+                if (!Features.HasFailed(Feature.Trace)) TraceArrival(__instance, frame, now);
                 if (Settings.BufferModeValue == BufferMode.Legacy && Features.On(Feature.BufferControl)) LegacyStore(__instance);
             }
             catch (Exception e) { FailObserve("AdaptiveVariableDelayPlaybackPolicy.Store", e); }
             finally { HangDetector.Exit(); }
+        }
+
+        /// <summary>3.1: per-arrival measurement. Reads the policy's own state BEFORE this frame is stored:
+        /// RemainingFramesCount (frames waiting), ReferenceTime - PlaybackTime (current playout delay),
+        /// PlaybackSpeed, _timeSinceLastStore, _targetDelay, _minDelay, _minRemainingSinceDelayAdjustment and
+        /// _framesSinceDelayAdjustment; and which of our MoveCommands this frame carries (Frame.Commands).
+        /// A failure turns only the 3.1 trace off; buffer observation and control keep running.</summary>
+        private static void TraceArrival(AdaptiveVariableDelayPlaybackPolicy p, Frame frame, long now)
+        {
+            try { TraceArrival_Body(p, frame, now); }
+            catch (Exception e) { Features.Fail(Feature.Trace, "Store (trace)", e); }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void TraceArrival_Body(AdaptiveVariableDelayPlaybackPolicy p, Frame frame, long now)
+        {
+            if (!Features.On(Feature.Trace) || p == null) return;
+            int rem = p.RemainingFramesCount;
+            double delayMs = (p.ReferenceTime - p.PlaybackTime) * 1000.0;
+            float speed = p.PlaybackSpeed;
+            float sinceMs = p._timeSinceLastStore * 1000f;
+            float minRemain = p._minRemainingSinceDelayAdjustment;
+            int framesSinceAdj = p._framesSinceDelayAdjustment;
+            LastRemainingAtArrival = rem;
+
+            bool warm = Jitter.TotalArrivals > 32;           // ignore the start of a match
+            if (warm && rem == 0) Interlocked.Increment(ref EmptyAtArrival);
+            if (warm && minRemain < MinRemainSeen) MinRemainSeen = minRemain;
+            bool dry = warm && minRemain <= 0f;
+            if (dry && !_wasDry)
+            {
+                Interlocked.Increment(ref DryEpisodes);
+                double t = NowSec(now);
+                _controller?.OnNetworkStarvation(t);         // 3.1: lets Adaptive run without the playback monitor
+                _shadow?.OnNetworkStarvation(t);
+            }
+            _wasDry = dry;
+
+            int ourMoves = 0;
+            int local = MoveProbePatches.LocalOperator;
+            var cmds = frame?.Commands;
+            if (cmds != null && local != int.MinValue)
+            {
+                int n = cmds.Count;
+                for (int i = 0; i < n; i++)
+                {
+                    var c = cmds[i];
+                    if (c == null || c.CommandId != CommandType.MoveCommand || c.OperatorId != local) continue;
+                    ourMoves++;
+                    MoveProbePatches.Probe.OnArrived(now, c.RequestId, frame.Tick);
+                }
+            }
+
+            if (TraceWriter.TicksActive)
+            {
+                TraceWriter.Tick("A," + TraceWriter.Ms(now) + "," + (frame?.Tick ?? -1) + "," + rem + "," + TraceWriter.D(delayMs) + "," +
+                                 ResearchTrace.Speed(speed) + "," + TraceWriter.D(sinceMs) + "," + TraceWriter.D(p._targetDelay * 1000.0) + "," +
+                                 TraceWriter.D(p._minDelay * 1000.0) + "," + minRemain.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) + "," +
+                                 framesSinceAdj + "," + ourMoves + "," + TraceWriter.D(ShadowFloorMs) + ResearchTrace.Risk(frame?.Tick ?? -1, now));
+                Interlocked.Increment(ref TraceWriter.TickRows);
+            }
         }
 
         // ------------------------------------------------------------------ AdjustPlaybackDelay
@@ -270,6 +351,38 @@ namespace Dow4Fix.Responsive.Buffer
                 }
             }
             else Telemetry.ControllerStateName = Settings.BufferModeValue == BufferMode.Native ? "Observe" : Settings.BufferModeValue.ToString();
+
+            if (_shadow != null && Features.On(Feature.Shadow))
+            {
+                try
+                {
+                    var so = _shadow.Update(NowSec(now), j, Telemetry.FrameP95Sec);
+                    ShadowFloorMs = so.Floor * 1000.0;
+                    ShadowState = so.State.ToString();
+                    lock (Telemetry.Sync) { ShadowSum += ShadowFloorMs; ShadowN++; if (ShadowFloorMs < ShadowMin) ShadowMin = ShadowFloorMs; if (ShadowFloorMs > ShadowMax) ShadowMax = ShadowFloorMs; }
+                }
+                catch (Exception e) { Features.Fail(Feature.Shadow, "shadow controller", e); }
+            }
+        }
+
+        internal static string ShadowState = "-";
+        internal static double ShadowSum, ShadowMin = double.PositiveInfinity, ShadowMax = double.NegativeInfinity;
+        internal static int ShadowN;
+
+        /// <summary>3.1 summary block; resets interval counters.</summary>
+        internal static string Summary31()
+        {
+            string sh;
+            lock (Telemetry.Sync)
+            {
+                sh = ShadowN == 0 ? "shadow{off}" :
+                    "shadow{state=" + ShadowState + " floorMs[avg/min/max]=" + (ShadowSum / ShadowN).ToString("0") + "/" + ShadowMin.ToString("0") + "/" + ShadowMax.ToString("0") + "}";
+                ShadowSum = 0; ShadowN = 0; ShadowMin = double.PositiveInfinity; ShadowMax = double.NegativeInfinity;
+            }
+            string st = "starve{emptyAtArrival=" + Interlocked.Exchange(ref EmptyAtArrival, 0) + " dryEpisodes=" + Interlocked.Exchange(ref DryEpisodes, 0) +
+                        " minRemain=" + (double.IsInfinity(MinRemainSeen) ? "?" : MinRemainSeen.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)) + "}";
+            MinRemainSeen = double.PositiveInfinity;
+            return st + " " + sh;
         }
 
         private static void DetectStall(long now, int tick, int remaining)
@@ -426,6 +539,7 @@ namespace Dow4Fix.Responsive.Buffer
                 _capping = false;
                 _out = default;
                 _controller?.Reset(_native);
+                _shadow?.Reset(_native);   // 3.1.1: the shadow controller needs the captured game values too (3.1.0 stayed in Warmup)
             }
             Jitter.Reset();
             _lastTick = int.MinValue;

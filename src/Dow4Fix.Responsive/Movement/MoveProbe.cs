@@ -48,7 +48,42 @@ namespace Dow4Fix.Responsive.Movement
             public int Key = NoKey;
             public bool Executed, Captured, AlreadyMoving;
             public int[] Sel;
+            // 3.1 DeepTrace
+            public OrderInfo Info;
+            public long TArrive, TStart, TMarker, ReadyAt;
+            public int ArrivalTick = -1;
+            public double SendWaitMs = double.NaN;  // 3.2.2: request -> start of the game's next network send cycle
+            public int PrevState = int.MinValue;
+            public string Outcome, ExecMatch;
         }
+
+        /// <summary>3.1: details known when the order is issued (all optional).</summary>
+        public struct OrderInfo
+        {
+            public long TPress, TRelease;          // last right-button press / release before the order (0 = none)
+            public bool Queued;                   // MoveCommand.IsQueuedOrder (shift)
+            public int TargetEntity;              // MoveCommand.TargetEntityId (-1 = ground)
+            public float PosX, PosY;              // MoveCommand.Position
+            public double AppliedTargetMs, ShadowTargetMs; // buffer target in force / shadow controller's choice at issue
+            public int QueuedFrames;              // frames waiting in the playback buffer at issue (-1 unknown)
+            public bool OnPress;                  // 3.2: sent on the button press by Move on press
+            public long TMarkerEarly;             // 3.1.1: game marker shown up to 1 s BEFORE the order was sent, at its target (0 = none)
+        }
+
+        /// <summary>3.1: one finished order for the orders trace file. Times are Stopwatch timestamps (0 = not seen).</summary>
+        public sealed class OrderTrace
+        {
+            public int Key, SelCount, PrevState;
+            public int ArrivalTick = -1;
+            public double SendWaitMs = double.NaN;
+            public long T0, TPress, TRelease, TArrive, T1, TStart, TMarker;
+            public bool AlreadyMoving;
+            public OrderInfo Info;
+            public string Outcome, ExecMatch;
+        }
+
+        private readonly List<Order> _closed = new List<Order>();
+        private const double MarkerGraceMs = 2500;   // keep a closed order this long so a late marker can still attach
 
         private readonly object _lock = new object();
         private readonly List<Order> _orders = new List<Order>();
@@ -72,14 +107,84 @@ namespace Dow4Fix.Responsive.Movement
 
         /// <summary>Main thread: an order was issued at <paramref name="now"/>. <paramref name="key"/> is the game's
         /// RequestId for the command when known (3.0.1), used to pair it with its execution exactly.</summary>
-        public void OnIssued(long now, int key)
+        public void OnIssued(long now, int key) => OnIssued(now, key, default);
+
+        public void OnIssued(long now, int key, OrderInfo info)
         {
             lock (_lock)
             {
                 ExpireNoLock(now);
-                if (_orders.Count < 64) _orders.Add(new Order { T0 = now, Key = key });
+                if (_orders.Count < 64) _orders.Add(new Order { T0 = now, Key = key, Info = info });
                 _c.Orders++;
             }
+        }
+
+        /// <summary>3.1, network thread: the server frame carrying our command (by RequestId) was stored.</summary>
+        /// <summary>3.2.2, network code: the game's send cycle picked up this order after waitMs.</summary>
+        public void OnSendCycle(int key, double waitMs)
+        {
+            lock (_lock)
+                for (int i = 0; i < _orders.Count; i++)
+                    if (_orders[i].Key == key && double.IsNaN(_orders[i].SendWaitMs)) { _orders[i].SendWaitMs = waitMs; return; }
+        }
+
+        public void OnArrived(long now, int key, int tick = -1)
+        {
+            lock (_lock)
+                for (int i = 0; i < _orders.Count; i++)
+                    if (_orders[i].Key == key && _orders[i].TArrive == 0) { _orders[i].TArrive = now; _orders[i].ArrivalTick = tick; return; }
+        }
+
+        /// <summary>3.1, main thread: the game showed its move marker at (x, z). Attaches it to the newest order
+        /// (open or recently closed) issued within the last 3 s whose target is within 2 units. Returns that order's
+        /// issue timestamp, or 0 if none matched.</summary>
+        public long OnMarker(long now, float x, float z)
+        {
+            lock (_lock)
+            {
+                Order best = null;
+                foreach (var list in new[] { _orders, _closed })
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        var o = list[i];
+                        if (o.TMarker != 0 || Clock.ToMs(now - o.T0) > 3000 || now < o.T0) continue;
+                        float dx = o.Info.PosX - x, dz = o.Info.PosY - z;
+                        if (dx * dx + dz * dz > 4f) continue;
+                        if (best == null || o.T0 > best.T0) best = o;
+                    }
+                if (best == null) return 0;
+                best.TMarker = now;
+                return best.T0;
+            }
+        }
+
+        /// <summary>3.1: closed orders whose marker grace period is over (or all of them when flushing).</summary>
+        public void DrainClosed(long now, List<OrderTrace> into, bool all = false)
+        {
+            lock (_lock)
+            {
+                ExpireNoLock(now);
+                for (int i = 0; i < _closed.Count; i++)
+                {
+                    var o = _closed[i];
+                    if (!all && now < o.ReadyAt) continue;
+                    into.Add(new OrderTrace
+                    {
+                        Key = o.Key, SelCount = o.Sel?.Length ?? 0, PrevState = o.PrevState, T0 = o.T0,
+                        TPress = o.Info.TPress, TRelease = o.Info.TRelease, TArrive = o.TArrive, T1 = o.T1,
+                        ArrivalTick = o.ArrivalTick, SendWaitMs = o.SendWaitMs,
+                        TStart = o.TStart, TMarker = o.TMarker, AlreadyMoving = o.AlreadyMoving, Info = o.Info, Outcome = o.Outcome, ExecMatch = o.ExecMatch
+                    });
+                    _closed.RemoveAt(i); i--;
+                }
+            }
+        }
+
+        private void CloseNoLock(Order o, string outcome, long now)
+        {
+            o.Outcome = outcome;
+            o.ReadyAt = now + (long)(MarkerGraceMs * System.Diagnostics.Stopwatch.Frequency / 1000.0);
+            if (_closed.Count < 512) _closed.Add(o);
         }
 
         /// <summary>Main thread: the selection the player currently sees (after prediction). Frozen into each uncaptured order.</summary>
@@ -91,7 +196,7 @@ namespace Dow4Fix.Responsive.Movement
                 {
                     var o = _orders[i];
                     if (o.Captured) continue;
-                    if (ids.Length == 0) { _orders.RemoveAt(i); _c.EmptySelection++; continue; }
+                    if (ids.Length == 0) { _orders.RemoveAt(i); _c.EmptySelection++; o.Sel = ids; CloseNoLock(o, "emptySelection", o.T0); continue; }
                     o.Captured = true;
                     o.Sel = ids;
                     for (int k = 0; k < ids.Length; k++)
@@ -115,12 +220,12 @@ namespace Dow4Fix.Responsive.Movement
                 Order o = null;
                 if (key != NoKey)
                     for (int i = 0; i < _orders.Count; i++) if (!_orders[i].Executed && _orders[i].Key == key) { o = _orders[i]; break; }
-                if (o != null) _c.MatchedById++;
+                if (o != null) { _c.MatchedById++; o.ExecMatch = "id"; }
                 else
                 {
                     for (int i = 0; i < _orders.Count; i++) if (!_orders[i].Executed) { o = _orders[i]; break; }
                     if (o == null) { _c.ExecWithoutIssue++; return; }
-                    _c.MatchedFifo++;
+                    _c.MatchedFifo++; o.ExecMatch = "fifo";
                 }
                 o.Executed = true;
                 o.T1 = now;
@@ -129,6 +234,7 @@ namespace Dow4Fix.Responsive.Movement
                 {
                     _clickToExecMoving.Add(ms);   // redirect of moving units: no start event expected
                     _orders.Remove(o);
+                    CloseNoLock(o, "redirect", now);
                 }
                 else _clickToExecStanding.Add(ms); // stays open for its start event
             }
@@ -169,11 +275,14 @@ namespace Dow4Fix.Responsive.Movement
                     for (int i = _orders.Count - 1; i >= 0; i--)
                     {
                         var o = _orders[i];
-                        if (o.Executed && !o.AlreadyMoving && o.Captured && now >= o.T1 && System.Array.IndexOf(o.Sel, unitId) >= 0) _orders.RemoveAt(i);
+                        if (o.Executed && !o.AlreadyMoving && o.Captured && now >= o.T1 && System.Array.IndexOf(o.Sel, unitId) >= 0)
+                        { _orders.RemoveAt(i); o.TStart = now; o.PrevState = prev; CloseNoLock(o, "ambiguous", now); }
                     }
                     return -1;
                 }
                 _orders.Remove(match);
+                match.TStart = now; match.PrevState = prev;
+                CloseNoLock(match, "started", now);
                 _c.StartSeen++;
                 double c2m = Clock.ToMs(now - match.T0);
                 _execToMoveState.Add(Clock.ToMs(now - match.T1));
@@ -194,8 +303,8 @@ namespace Dow4Fix.Responsive.Movement
             for (int i = _orders.Count - 1; i >= 0; i--)
             {
                 var o = _orders[i];
-                if (o.Executed && Clock.ToMs(now - o.T1) > StartWindowMs) { _orders.RemoveAt(i); _c.NoStartEvent++; }
-                else if (!o.Executed && Clock.ToMs(now - o.T0) > MaxUnexecutedAgeMs) { _orders.RemoveAt(i); _c.NeverExecuted++; }
+                if (o.Executed && Clock.ToMs(now - o.T1) > StartWindowMs) { _orders.RemoveAt(i); _c.NoStartEvent++; CloseNoLock(o, "noStart", now); }
+                else if (!o.Executed && Clock.ToMs(now - o.T0) > MaxUnexecutedAgeMs) { _orders.RemoveAt(i); _c.NeverExecuted++; CloseNoLock(o, "neverExecuted", now); }
             }
         }
 
@@ -218,11 +327,21 @@ namespace Dow4Fix.Responsive.Movement
         public bool HasActivity { get { lock (_lock) return _c.Orders > 0 || _c.Executed > 0; } }
 
         /// <summary>New match: clear orders, unit state and latency windows. Call after the match-end summary.</summary>
+        /// <summary>3.1: match is ending: close every open order as "matchEnd" so the trace keeps it.</summary>
+        public void CloseOpen(long now)
+        {
+            lock (_lock)
+            {
+                for (int i = 0; i < _orders.Count; i++) CloseNoLock(_orders[i], "matchEnd", now);
+                _orders.Clear();
+            }
+        }
+
         public void ResetMatch()
         {
             lock (_lock)
             {
-                _orders.Clear();
+                _orders.Clear(); _closed.Clear();
                 _modelState.Clear(); _modelUnit.Clear(); _unitMovingModels.Clear();
                 _clickToMoveState.Clear(); _clickToExecStanding.Clear(); _execToMoveState.Clear(); _clickToExecMoving.Clear();
                 _c = default;

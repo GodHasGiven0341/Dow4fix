@@ -1,0 +1,34 @@
+Dow4Fix 3.2.5 — public beta candidate
+Dawn of War IV 1.0.7 (Patch 1), Windows Steam
+Responsive 3.2.5 + RegionInfo 1.0.0
+
+Unofficial project; no endorsement or multiplayer permission has been established.
+Use only where permitted by the game publisher. Do not use in competitive multiplayer without explicit approval.
+
+INSTALL (after permission is established)
+Use the patched Dawn of War IV BepInEx pack, as documented in the previous release:
+https://www.nexusmods.com/warhammer40000dawnofwariv/mods/2
+https://github.com/GodHasGiven0341/Dow4fix/releases/tag/3.0.2
+Close the game. Back up your config and existing Dow4Fix DLLs outside BepInEx.
+This release includes a ready-to-use configuration. It replaces the existing Responsive configuration when you copy the included BepInEx folder. Keep your backup if you want to restore custom settings.
+Remove the old Dow4Fix.InstantSelection.dll if present. Do not remove BepInEx itself.
+Extract this ZIP; copy the included BepInEx folder into the folder containing DawnOfWar4.exe, merging folders and replacing the two Dow4Fix DLLs AND BepInEx/config/dow4fix.responsive.cfg. Confirm replacement if prompted.
+Launch once, then close. Verify Responsive 3.2.5 in BepInEx/LogOutput.log.
+
+MOVE-ON-PRESS (ENABLED IN THE SHIPPED CONFIGURATION)
+No manual activation is needed when the included config is installed.
+[Input] MoveOnPress = true; SkipQueuedOrders = true.
+To turn it off, close the game and edit BepInEx/config/dow4fix.responsive.cfg. The compiled default is false if the config is missing or regenerated.
+Leave CursorStates = Movement. Ordinary ground moves are sent on press.
+Completed attack boxes and queued moves use native release handling. Starting an unqueued attack box on open ground can issue a preliminary movement order before the final attack box is released.
+Test offline first. Keep [Display] MaxQueuedFrames = 0; the lower queue test worsened CPU-side frame intervals on the maintainer's PC.
+Do not enable experimental adaptive playback or hard caps for this beta. The shipped profile uses Legacy with no hard cap. Native instant selection on 1.0.7 remains in charge; the older mod selection predictor is disabled.
+
+ROLLBACK
+Set MoveOnPress = false to restore release behavior. Set [PlaybackBuffer] Mode = Native to restore native buffering; restart. To remove Dow4Fix, close the game and delete only Dow4Fix.Responsive.dll and Dow4Fix.RegionInfo.dll from BepInEx/plugins. Restore backed-up settings if rolling back.
+
+FEEDBACK
+https://github.com/GodHasGiven0341/Dow4fix/issues
+Include game and plugin versions, mode, server region if applicable, and symptoms. The optional QoL Companion collects local logs; inspect and redact identifiers, credentials and other private information before sharing. It does not upload anything automatically.
+
+Credits: ohhelp (original Instant Selection mod) and the BepInEx community. See LICENSE and source archive.

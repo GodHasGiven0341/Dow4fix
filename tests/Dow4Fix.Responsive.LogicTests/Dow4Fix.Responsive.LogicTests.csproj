@@ -15,5 +15,10 @@
     <Compile Include="../../src/Dow4Fix.Responsive/Buffer/BufferController.cs" />
     <Compile Include="../../src/Dow4Fix.Responsive/Selection/SelectionPredictor.cs" />
     <Compile Include="../../src/Dow4Fix.Responsive/Movement/MoveProbe.cs" />
+    <Compile Include="../../src/Dow4Fix.Responsive/Input/MoveOnPressRules.cs" />
+    <Compile Include="../../src/Dow4Fix.Responsive/Trace/PipelineRules.cs" />
+    <Compile Include="../../src/Dow4Fix.Responsive/Trace/ResearchTrace.cs" />
+    <Compile Include="../../src/Dow4Fix.Responsive/Display/FrameQueueRules.cs" />
+    <Compile Include="../../src/Dow4Fix.Responsive/Trace/DisplayQuantiles.cs" />
   </ItemGroup>
 </Project>

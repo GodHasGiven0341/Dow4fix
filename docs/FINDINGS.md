@@ -47,7 +47,8 @@ Ping is the median in ms, from the game's own `multiplayer_performance` telemetr
 - **Buffer occupancy doesn't depend on ping.** It stays at 2.3–2.45 ticks native and 1.6–1.7 ticks tuned.
 - **The tuned buffer saves about 0.7–0.85 ticks, about 45–55 ms on every order.** Same-server pairs: Belgium 3v3, −42 / −46 ms; US East, −51 / −63 ms. The US East native sample was a short 3-minute match.
 - **Delay ≈ ping + buffer occupancy − about 15 ms,** in every match.
-- **There were zero tick gaps, buffer starvations, simulation stalls or resyncs in any match,** for either setting, including jitter spikes of up to about 190 ms.
+- **There were zero tick gaps (missing tick numbers) and zero resync flags** (the game's `IsSynchronizing`) in any match, for either setting, and the player saw no stutter.
+  **Correction:** the plugin's buffer-starvation, stall and catch-up counters were also reported as 0, but they are computed only by the playback-monitor hook (`PlaybackBuffer.UpdateRemote`), which was off in all of these matches. Those zeros were not measurements. 3.1 measures starvation from the proven Store hook (see [DEEPTRACE.md](DEEPTRACE.md)).
 
 ## Server region selection
 
@@ -62,4 +63,4 @@ Ping is the median in ms, from the game's own `multiplayer_performance` telemetr
 
 - **Unexplained 1–3 s gaps between execution and movement.** They happen with both buffer settings, after an order has already executed on time. Either the unit is slow to start (cover, an animation, pathing) or the heuristic picked the wrong order. Network and buffer are not involved.
 - **Matches were not fully controlled.** Players, maps, match length and jitter varied. The conclusions rest on repeated same-server pairs.
-- **A smaller buffer than the tuned setting was not tested.**
+- **A smaller buffer than the tuned setting was not tested live.** 3.1 records real arrival traces so that smaller and adaptive buffers can be judged offline first.
